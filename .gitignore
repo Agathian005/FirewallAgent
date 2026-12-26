@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.env
+dist/
+docs/build/node_modules/
+docs/build/out/
+.local/
+checkpoint.json
+dashboard/node_modules/
+dashboard/dist/
+dashboard/test-results/
+firewallagent-checkpoint-*.json
+backups/

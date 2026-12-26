@@ -1,0 +1,20 @@
+# Adds HTTPS in front of the firewall, for a server that other computers use.
+# docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --wait
+# Caddy gets and renews the certificate by itself. See docs/deployment.md.
+services:
+  https:
+    image: caddy:2-alpine
+    command: ["caddy", "reverse-proxy", "--from", "${FIREWALLAGENT_DOMAIN:?set it in .env}", "--to", "api:8000"]
+    ports: ["80:80", "443:443"]
+    networks: [edge]
+    volumes: [https-data:/data]
+    tmpfs: [/config]
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    restart: unless-stopped
+    depends_on:
+      api: { condition: service_healthy }
+
+volumes:
+  https-data: {}

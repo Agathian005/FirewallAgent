@@ -1,0 +1,112 @@
+name: firewallagent
+
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?copy .env.example to .env}
+      FIREWALLAGENT_APP_DB_PASSWORD: ${FIREWALLAGENT_APP_DB_PASSWORD:?copy .env.example to .env}
+      FIREWALLAGENT_TOOL_DB_PASSWORD: ${FIREWALLAGENT_TOOL_DB_PASSWORD:?copy .env.example to .env}
+    volumes:
+      - db-data:/var/lib/postgresql
+      - ./docker/initdb:/docker-entrypoint-initdb.d:ro
+    networks: [data]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "firewallagent"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    build: { context: ., target: server }
+    image: firewallagent-server
+    pull_policy: build  # rebuilt on every start, so code changes are always picked up
+    command: ["python", "-m", "firewallagent.db.migrate"]
+    environment: &server-env
+      FIREWALLAGENT_DATABASE_URL: postgresql+psycopg://firewallagent_app:${FIREWALLAGENT_APP_DB_PASSWORD}@db:5432/firewallagent
+      FIREWALLAGENT_TOOL_DATABASE_URL: postgresql+psycopg://firewallagent_tool_ro:${FIREWALLAGENT_TOOL_DB_PASSWORD}@db:5432/firewallagent
+      FIREWALLAGENT_DOCUMENT_ROOT: /data/documents
+      FIREWALLAGENT_AUDIT_KEY_FILE: /keys/audit_key
+    networks: [data]
+    depends_on:
+      db: { condition: service_healthy }
+
+  api:
+    image: firewallagent-server
+    pull_policy: never  # built by migrate, never downloaded
+    environment: *server-env
+    volumes:
+      - documents:/data/documents
+      - audit-key:/keys  # signs audit checkpoints; the database cannot reach it
+      - ./evaluation/results:/app/evaluation/results:ro  # shown on the Evaluation page
+    ports: ["127.0.0.1:${FIREWALLAGENT_PORT:-8000}:8000"]  # this computer only
+    networks: [data, agents, edge]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/healthz')"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # Started per task: docker compose run --rm agent TASK_ID
+  agent:
+    build: { context: ., target: agent }
+    image: firewallagent-demo-agent
+    profiles: [agent]
+    environment:
+      FIREWALLAGENT_URL: http://api:8000
+      FIREWALLAGENT_AGENT_KEY: ${FIREWALLAGENT_AGENT_KEY:-}
+    networks: [agents]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # The benchmark: python scripts/evaluate.py. Its database lives in memory and is thrown away.
+  evaluation-db:
+    image: postgres:18-alpine
+    profiles: [evaluation]
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      FIREWALLAGENT_APP_DB_PASSWORD: ${FIREWALLAGENT_APP_DB_PASSWORD}
+      FIREWALLAGENT_TOOL_DB_PASSWORD: ${FIREWALLAGENT_TOOL_DB_PASSWORD}
+    tmpfs: [/var/lib/postgresql]
+    volumes: ["./docker/initdb:/docker-entrypoint-initdb.d:ro"]
+    networks: [evaluation]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "firewallagent"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  evaluate:
+    build: { context: ., target: evaluate }
+    image: firewallagent-evaluation
+    profiles: [evaluation]
+    environment:
+      FIREWALLAGENT_DATABASE_URL: postgresql+psycopg://firewallagent_app:${FIREWALLAGENT_APP_DB_PASSWORD}@evaluation-db:5432/firewallagent
+      FIREWALLAGENT_TOOL_DATABASE_URL: postgresql+psycopg://firewallagent_tool_ro:${FIREWALLAGENT_TOOL_DB_PASSWORD}@evaluation-db:5432/firewallagent
+      FIREWALLAGENT_DOCUMENT_ROOT: /data/documents
+      FIREWALLAGENT_AUDIT_KEY_FILE: /keys/audit_key
+    networks: [evaluation]
+    cap_drop: [ALL]
+    depends_on:
+      evaluation-db: { condition: service_healthy }
+
+networks:
+  edge: {}
+  evaluation: { internal: true }
+  # Only the firewall reaches the database. The agent shares no network with it.
+  data: { internal: true }
+  # The agent can reach the firewall and nothing else, not even the internet.
+  agents: { internal: true }
+
+volumes:
+  db-data: {}
+  documents: {}
+  audit-key: {}

@@ -1,0 +1,12 @@
+.git
+.venv
+.env
+**/__pycache__
+tests
+docs
+dashboard/node_modules
+dashboard/dist
+dashboard/e2e
+.local
+evaluation/results
+backups
